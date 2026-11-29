@@ -8,36 +8,32 @@ and, or and not.
 
 We write these objectives as *fulfillments*. 0 means the objective is not met, 1 means it is fully met, and
 0.7 means it is about 70% met. A behavior we would call about 70% of what we wanted should score about 0.7.
-At p = −∞, and is the minimum and or is the maximum, so when every input is 0 or 1 they are boolean and and
-boolean or. Not is 1 minus its input.
 
-And is a power mean, and p moves it from that minimum toward an average. At p = 0 the mean is geometric,
-and at p = 1 it is the average. A requirement composed with itself is unchanged, at any p: asking for
-efficiency twice does not make efficiency harder. Or is 1 minus the and of the negated requirements, by De
-Morgan's law, so it is high when any requirement is high.
+And is a power mean. A lower p cares more about the worst-case value.
 
-Imagine you have power efficiency and speed. If you want both, and efficiency is 0.3 while speed is 0.9,
-the and follows efficiency. Both have to hold, and efficiency is the one that falls short. At p = −∞ the
-score is 0.3. At p = 0 it is about 0.52. An equal-weight average is 0.6, and a sum with equal weights
-reports that same 0.6: speed makes up for the wasted power, and the machine scores better than its
-efficiency allows. A lower p keeps the failure in the score. If either objective is enough, write or. At
-p = −∞ the or is 0.9, the speed alone. At p = 0 it is about 0.74, and the met objective still carries the
-score.
+| p | Mean |
+| --- | --- |
+| −∞ | minimum |
+| −1 | harmonic mean |
+| 0 | geometric mean |
+| 1 | arithmetic mean |
+| +∞ | maximum |
 
-An offset sets priority inside a composition. With δ > 0 it raises that requirement's floor to δ, so the
-other requirements are improved first, and a complete miss on the waiting one no longer forces a strict and
-to 0. `[efficiency]₀.₃` reads an efficiency of 0 as 0.3. A power adjusts one requirement rather than the
-composition. `efficiency ** 2` takes 0.8 to 0.64 and leaves 0 and 1 where they are, so a miss still forces
-a strict and to 0.
+Imagine power efficiency at 0.3 and speed at 0.9, and you want both. The and is 0.3 at the minimum, about
+0.52 at the geometric mean, and 0.6 at the arithmetic mean. That 0.6 is what an equal-weight sum reports:
+speed makes up for the wasted power.
 
-This package evaluates these specifications on numpy, and on PyTorch, JAX and Warp. `evaluate` returns the
-value of the specification and of every part of it. The paper uses the logic to train controllers. An operator
-that is not built in is a class, written the same way as `And` and `Piecewise`.
+An offset creates a lexicographic ordering. `[efficiency]₀.₃` gives efficiency a floor of 0.3, so speed is
+satisfied first. A power changes one fulfillment and leaves 0 and 1 fixed: `efficiency ** 2` takes 0.8 to
+0.64.
+
+This package evaluates these specifications on numpy, PyTorch, JAX and Warp. `evaluate` returns the value of
+the specification and of every part of it. The paper uses the logic to train controllers. An operator that
+is not built in is a class, written the same way as `And` and `Piecewise`.
 
 ## Example
 
-The room should be warm, and the heater should be cheap and quiet. Warmth has to hold. Cost and quiet are
-allowed to lag behind it.
+The room should be warm, and the heater should be cheap and quiet. Warmth comes first.
 
 ```python
 from fulfillment_priority_logic import And, Offset, Piecewise, Var, evaluate
@@ -62,13 +58,11 @@ warm ∧₋₂ [cheap ∧₀ quiet]₀.₃
       └─ quiet                                  0.800
 ```
 
-`warm` and `cheap` read measurements as fulfillments. 14 °C is not warm and 21 °C is; 10 kWh is
-unacceptable and 2 kWh is cheap; 18 °C and 6 kWh are barely acceptable, at 0.1. At 19.5 °C, warmth is 0.55.
-At 5 kWh, cost is 0.325. Quiet is already a fulfillment, 0.8.
+At 19.5 °C, warmth is 0.55 (14 °C is 0, 18 °C is 0.1, 21 °C is 1). At 5 kWh, cost is 0.325 (10 kWh is 0,
+6 kWh is 0.1, 2 kWh is 1). Quiet is already a fulfillment, 0.8.
 
-Cost and quiet are an and at p = 0, the geometric mean, 0.510. The offset of 0.3 raises the floor of that
-pair to 0.3, so the pair reads 0.657 and does not force the score to 0 while the room is warm. The outer
-and uses p = −2, so it stays nearer the worse requirement, warmth at 0.550. The score is 0.596.
+Cost and quiet are the geometric mean, 0.510. The offset of 0.3 puts that pair behind warmth, so it reads
+0.657. The outer and, at p = −2, stays nearer warmth, 0.550. The score is 0.596.
 
 `evaluate` returns every node. `result["cheap"]` is one part, `result.to_dict()` is all of them, and
 `result.line()` is the formula on one line. An input may be a number or an array of cases, and an array is
@@ -91,12 +85,9 @@ print(round(float(evaluate(cheap, {"kwh": 5.0}).value), 3))  # 0.325
 If 0 and 1 are right and a value in the middle feels too generous or too harsh, raise that one fulfillment
 to a power. `quiet ** 2` reads 0.8 as 0.64. `quiet ** 0.5` reads it as about 0.89. The ends stay 0 and 1.
 
-The thermostat is this composition. Warmth is and-ed with the rest at p = −2, so the less met side leads,
-and cost and quiet sit under an offset so they can lag. p = 0 or p = −1 balances parts against each other.
-p = 1 averages them, for instance a group of costs. Or is the connective when any one part is enough. A
-negative δ lowers a ceiling instead of a floor: the requirement can never rise above 1 − |δ|. Ordered
-stages are a ladder. `Ladder(reach, grasp, lift, levels=(0.2, 0.5, 1))` reads 0 when nothing is done and 1
-when every stage is, and a later stage counts only as far as the earlier stages are met.
+The thermostat ands warmth with the rest at p = −2, so the worst case matters, and offsets cost and quiet.
+That offset is the lexicographic ordering: warmth first. Ordered stages are a ladder,
+`Ladder(reach, grasp, lift, levels=(0.2, 0.5, 1))`: 0 when nothing is done, 1 when every stage is.
 
 The score of an and also bounds the parts. `min_fulfillment(0.9, n=3, p=-1)` is 0.75: if a harmonic and of
 three requirements scores 0.9, none of them is below 0.75. The same 0.9 as an average still allows one of
@@ -128,10 +119,8 @@ cheap but cold   0.035
 does nothing     0.000
 ```
 
-Everything met scores 1. Warm but costly scores 0.531: warmth holds, and the offset keeps the bad cost from
-collapsing the score. Cheap but cold scores 0.035, because the met part was the one allowed to wait, and a
-low p does not let that part carry the objective. If a score is not what you would say about the case, the
-tree shows which part of the formula produced it.
+Everything met is 1. Warm but costly is 0.531. Cheap but cold is 0.035, because only the later objective
+was met. The tree shows which part produced the score.
 
 ## Operators
 
@@ -141,7 +130,7 @@ tree shows which part of the formula produced it.
 | and | `And(a, b, p=-1)`. `a & b` is `And(a, b)`, at p = 0 | `a ∧₋₁ b` | The power mean. p = −∞ is the worst part, p = −1 the harmonic mean, p = 0 the geometric mean, p = 1 the average. The paper uses p ≤ 0 for an "and"; any p is accepted. |
 | or | `Or(a, b, p=-1)`. `a \| b` is `Or(a, b)`, at p = 0 | `a ∨₋₁ b` | High when any part is high: `1 − And` of the negated parts, at the same p. |
 | not | `~a` | `¬a` | `1 − a`. |
-| priority | `Offset(a, 0.3)` | `[a]₀.₃` | δ > 0 raises the floor of `a` to δ, so the other terms are improved first. δ < 0 lowers the ceiling to 1 − \|δ\|. δ is in [−1, 1]. |
+| priority | `Offset(a, 0.3)` | `[a]₀.₃` | A lexicographic ordering. δ > 0 raises the floor of `a` to δ, so the other terms come first. δ < 0 lowers the ceiling to 1 − \|δ\|. δ is in [−1, 1]. |
 | importance | `a ** 2` | `a²` | Moves the numbers between 0 and 1. w > 1 is more demanding (`0.8 ** 2` is 0.64), and w < 1 is more lenient. 0 and 1 stay. |
 | calibration | `Piecewise(Var("kwh"), ((10, 0), (6, 0.1), (2, 1)))` | `piecewise(kwh; 2→1, 6→0.1, 10→0)` | Straight lines between landmarks `(measurement, fulfillment)`, flat outside the outer ones. |
 | stages | `Ladder(reach, grasp, levels=(0.4, 1))` | `ladder₋₁(reach, grasp; 0.4, 1)` | 0 when nothing is done and 1 when every stage is. The value lies between two levels when the next stage is partway, and a later stage adds nothing while an earlier one is unmet. |
