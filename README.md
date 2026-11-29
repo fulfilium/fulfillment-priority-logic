@@ -1,18 +1,38 @@
 # Fulfillment Priority Logic
 
-Fulfillment Priority Logic (FPL) is a small language for combining several requirements into one score. Each
-requirement is a *fulfillment*: a number between 0 and 1 that says how well it is met right now, where 1 means
-fully and 0 means not at all. FPL combines fulfillments with power means, so the result is again a number in
-[0, 1] with the same meaning. You can use the score as an optimization objective, a loss, a way to rank
-candidates, or anywhere else several requirements must become one judgment.
+Fulfillment Priority Logic (FPL) is a logic of objectives, described in the paper
+[*Closing the Intent-to-Behavior Gap via Fulfillment Priority Logic*](https://arxiv.org/abs/2503.05818).
+It is similar to boolean logic, but on continuous values between 0 and 1. It allows us to form continuous
+specifications that, when evaluated, always lead to a value between 0 and 1.
 
-This package is a reference implementation of the language from the paper
-[*Closing the Intent-to-Behavior Gap via Fulfillment Priority Logic*](https://arxiv.org/abs/2503.05818). It runs on
-numpy, and also on PyTorch, JAX and Warp.
+We write these objectives as *fulfillments*. 0 means the objective is not met, 1 means it is fully met, and
+0.7 means it is about 70% met. A behavior we would call about 70% of what we wanted should score about 0.7.
+We compose them with ∧, ∨ and ¬.
+
+∧ is a power mean. A lower p cares more about the worst-case value.
+
+| p | Mean |
+| --- | --- |
+| −∞ | minimum |
+| −1 | harmonic mean |
+| 0 | geometric mean |
+| 1 | arithmetic mean |
+| +∞ | maximum |
+
+Imagine power efficiency at 0.3 and speed at 0.9, and you want both. efficiency ∧ speed is 0.3 at the
+minimum, about 0.52 at the geometric mean, and 0.6 at the arithmetic mean.
+
+An offset creates a lexicographic ordering. `[efficiency]₀.₃` gives efficiency a floor of 0.3, so speed is
+satisfied first. A power changes one fulfillment and leaves 0 and 1 fixed: `efficiency ** 2` takes 0.8 to
+0.64.
+
+This package evaluates these specifications on numpy, PyTorch, JAX and Warp. `evaluate` returns the value of
+the specification and of every part of it. The paper uses the logic to train controllers. An operator that
+is not built in is a class, written the same way as `And` and `Piecewise`.
 
 ## Example
 
-A thermostat should keep a room warm. It should also be cheap to run and quiet, but those matter less than warmth.
+The room should be warm, and the heater should be cheap and quiet. Warmth comes first.
 
 ```python
 from fulfillment_priority_logic import And, Offset, Piecewise, Var, evaluate
@@ -37,102 +57,116 @@ warm ∧₋₂ [cheap ∧₀ quiet]₀.₃
       └─ quiet                                  0.800
 ```
 
-The room is at 19.5 °C, which counts as 0.55 warm. The heater uses 5 kWh, which counts as 0.325 cheap. The score
-is 0.596, and the tree shows where it comes from, so you can see which requirement holds it down.
+At 19.5 °C, warmth is 0.55 (14 °C is 0, 18 °C is 0.1, 21 °C is 1). At 5 kWh, cost is 0.325 (10 kWh is 0,
+6 kWh is 0.1, 2 kWh is 1). Quiet is already a fulfillment, 0.8.
 
-`evaluate` returns the value of every node. You can read one by name with `result["cheap"]`, get all of them with
-`result.to_dict()`, or print them on one line with `result.line()`. Inputs can be plain numbers or arrays holding
-a batch of cases, and then the formula is computed for every case at once.
+Cost and quiet are the geometric mean, 0.510. The offset of 0.3 puts that pair behind warmth, so it reads
+0.657. The outer and, at p = −2, stays nearer warmth, 0.550. The score is 0.596.
 
-## Concepts
+`evaluate` returns every node. `result["cheap"]` is one part, `result.to_dict()` is all of them, and
+`result.line()` is the formula on one line. An input may be a number or an array of cases, and an array is
+scored in one call.
+
+## Writing an objective
+
+A measurement is not an objective until you say what 0 and 1 mean for it. Three landmarks are enough for a
+quantity. Map the worst value it can actually take to 0, barely acceptable to 0.1, and good to 1. The worst
+landmark should be the real worst, not a nearer number chosen so the middle looks better.
+
+For the heater, 10 kWh is as bad as it gets, 6 kWh is the most you would accept, and 2 kWh is cheap.
+`1 - kwh / 10` calls 5 kWh half met. Between these landmarks, 5 kWh is 0.325:
+
+```python
+cheap = Piecewise(Var("kwh"), ((10, 0), (6, 0.1), (2, 1)))
+print(round(float(evaluate(cheap, {"kwh": 5.0}).value), 3))  # 0.325
+```
+
+If 0 and 1 are right and a value in the middle feels too generous or too harsh, raise that one fulfillment
+to a power. `quiet ** 2` reads 0.8 as 0.64. `quiet ** 0.5` reads it as about 0.89. The ends stay 0 and 1.
+
+The thermostat ands warmth with the rest at p = −2, so the worst case matters, and offsets cost and quiet.
+That offset is the lexicographic ordering: warmth first. Ordered stages are a ladder,
+`Ladder(reach, grasp, lift, levels=(0.2, 0.5, 1))`: 0 when nothing is done, 1 when every stage is.
+
+The score of an and also bounds the parts. `min_fulfillment(0.9, n=3, p=-1)` is 0.75: if a harmonic and of
+three requirements scores 0.9, none of them is below 0.75. The same 0.9 as an average still allows one of
+them to be 0.7.
+
+Slack keeps the arithmetic safe. A mean adds a small ε and then subtracts it, so a 0 does not make the
+gradient infinite. The default is 1e-7, and the formula does not print it. A large ε scores an unmet
+requirement above 0.
+
+Once the formula is written, compare it with cases you can already rank. One where everything is met, one
+where the requirement that has to hold is met, one where only the waiting requirements are met, and one
+where nothing is met:
+
+```python
+cases = {
+    "does everything": {"temperature": 21, "kwh": 2, "quiet": 1.0},
+    "warm but costly": {"temperature": 21, "kwh": 9, "quiet": 0.9},
+    "cheap but cold": {"temperature": 15, "kwh": 2, "quiet": 1.0},
+    "does nothing": {"temperature": 12, "kwh": 10, "quiet": 0.0},
+}
+for name, values in cases.items():
+    print(f"{name:16} {float(evaluate(spec, values).value):.3f}")
+```
+
+```text
+does everything  1.000
+warm but costly  0.531
+cheap but cold   0.035
+does nothing     0.000
+```
+
+Everything met is 1. Warm but costly is 0.531. Cheap but cold is 0.035, because only the later objective
+was met. The tree shows which part produced the score.
+
+## Operators
 
 | Construct | Written | Printed | What it does |
 | --- | --- | --- | --- |
-| fulfillment | `Var("quiet")` | `quiet` | An input in [0, 1]. |
-| and | `And(a, b, p=-1)`, or `a & b` for p = 0 | `a ∧₋₁ b` | High only when all parts are high. `p` sets how strict the "and" is: at p = -∞ the worst part decides, at 0 it is the geometric mean, at 1 the average. |
-| or | `Or(a, b, p=-1)`, or `a \| b` for p = 0 | `a ∨₋₁ b` | High when any part is high. It is `1 − And(1 − a, 1 − b)`. |
+| fulfillment | `Var("quiet")` | `quiet` | An input that is already a number in [0, 1]. |
+| and | `And(a, b, p=-1)`. `a & b` is `And(a, b)`, at p = 0 | `a ∧₋₁ b` | The power mean. p = −∞ is the worst part, p = −1 the harmonic mean, p = 0 the geometric mean, p = 1 the average. The paper uses p ≤ 0 for an "and"; any p is accepted. |
+| or | `Or(a, b, p=-1)`. `a \| b` is `Or(a, b)`, at p = 0 | `a ∨₋₁ b` | High when any part is high: `1 − And` of the negated parts, at the same p. |
 | not | `~a` | `¬a` | `1 − a`. |
-| priority | `Offset(a, 0.3)` | `[a]₀.₃` | Lowers the priority of `a`. With δ > 0 it squeezes `a` into [δ, 1], so the other parts can still improve the score while `a` is 0. With δ < 0 it squeezes `a` into [0, 1 − \|δ\|]. δ is in [−1, 1]. |
-| importance | `a ** 2` | `a²` | Makes `a` more demanding (w > 1) or more lenient (w < 1). 0 and 1 stay where they are. |
-| calibration | `Piecewise(Var("kwh"), ((10, 0), (6, 0.1), (2, 1)))` | `piecewise(kwh; 2→1, 6→0.1, 10→0)` | Turns a measurement into a fulfillment, with straight lines between landmarks. |
-| slack | `And(a, b, p=-1, slack=1e-3)` | `a ∧₋₁,ε=0.001 b` | A small number ε added before the mean and removed after. It keeps a single 0 from making gradients infinite. The default is 1e-7, which is not printed. |
+| priority | `Offset(a, 0.3)` | `[a]₀.₃` | A lexicographic ordering. δ > 0 raises the floor of `a` to δ, so the other terms come first. δ < 0 lowers the ceiling to 1 − \|δ\|. δ is in [−1, 1]. |
+| importance | `a ** 2` | `a²` | Moves the numbers between 0 and 1. w > 1 is more demanding (`0.8 ** 2` is 0.64), and w < 1 is more lenient. 0 and 1 stay. |
+| calibration | `Piecewise(Var("kwh"), ((10, 0), (6, 0.1), (2, 1)))` | `piecewise(kwh; 2→1, 6→0.1, 10→0)` | Straight lines between landmarks `(measurement, fulfillment)`, flat outside the outer ones. |
+| stages | `Ladder(reach, grasp, levels=(0.4, 1))` | `ladder₋₁(reach, grasp; 0.4, 1)` | 0 when nothing is done and 1 when every stage is. The value lies between two levels when the next stage is partway, and a later stage adds nothing while an earlier one is unmet. |
+| slack | `And(a, b, p=-1, slack=1e-3)` | `a ∧₋₁,ε=0.001 b` | ε is added before the mean and subtracted after, so a 0 does not make the gradient infinite. The default is 1e-7, and it is not printed. |
 
-Every node is a class, and every class takes a name: `Offset(a, 0.3, name="later")`. The operators `&`, `|`, `~`
-and `**` are short forms of `And`, `Or`, `Not` and `Power` with their defaults; name what they build with
-`(a & b).named("both")`. A named part prints as its name in the formula, and the tree shows what is
+Every node is a class, and every class takes a name: `Offset(a, 0.3, name="later")`. The operators `&`, `|`,
+`~` and `**` are short forms of `And`, `Or`, `Not` and `Power` with their defaults; name what they build
+with `(a & b).named("both")`. A named part prints as its name in the formula, and the tree shows what is
 inside it. Names are Python identifiers, optionally joined by dots.
 
-`a & b` and `a | b` are binary, as in the paper's grammar, so `a & b & c` means `(a & b) & c`. The power mean is
-not associative, so that differs from `And(a, b, c)`. Write `And(a, b, c, p=...)` for an "and" of several parts.
-The paper uses p ≤ 0 for "and" and "or"; the library accepts any p.
+`a & b` and `a | b` are binary, as in the paper's grammar, so `a & b & c` means `(a & b) & c`. The power mean
+is not associative, so that differs from `And(a, b, c)`. Write `And(a, b, c, p=...)` for an "and" of several
+parts.
 
 Formulas are frozen dataclasses, so they compare and hash by structure and work with `match`. The functions
-`nodes`, `leaves`, `fold`, `transform`, `replace` and `rename` walk and rewrite them.
+`nodes`, `leaves`, `fold`, `transform`, `replace` and `rename` walk and rewrite them. `Pull` and `Surrogate`
+keep a value and change a gradient; they are described with the other training devices in the notes below.
 
-## Writing a good specification
+## Adding a node
 
-1. **Split the goal into requirements.** Say what "done well" means, then split it into requirements that each
-   answer one question: how satisfied is this right now? Each answer is a number in [0, 1].
+The operators above are classes, and a class you write is an operator too. Subclass
+`Formula` as a frozen dataclass. The fields that hold a formula, or a tuple of formulas, are its children. A
+formula kept in any other shape is refused. `notation` receives the text of the children and returns how the
+node prints.
 
-2. **Calibrate each measurement.** A shape that works is three landmarks: the worst the quantity can be gives 0,
-   the edge of acceptable gives 0.1, and good gives 1. Take "worst" to be the worst value the quantity can really
-   take, not a nearer point. Take every landmark from a measurement or from numbers the task already gives you,
-   rather than guessing. For example, say the heater draws at most 10 kWh and 6 kWh is the most you would accept.
-   Then `1 - kwh / 10` calls 5 kWh half satisfied, but the calibrated version calls it 0.325, which is closer to
-   "just acceptable":
+Give the node one of two methods. `expand` returns a formula built from other nodes. The node prints as
+itself, and its value and its gradient are the formula it returns. `compute` does the arithmetic. It receives
+the values of the children and `ops`, the operators of the backend: `p_mean`, `dual_p_mean`, `offset` and
+`piecewise` from `math.py`, `ops.stop_gradient`, and `ops.xp`, the array namespace (numpy, torch or
+jax.numpy). A node written that way runs on numpy, PyTorch and JAX, and PyTorch and JAX differentiate it. The
+package's own nodes are written the same way. What runs on Warp is described with the backends below.
 
-   ```python
-   cheap = Piecewise(Var("kwh"), ((10, 0), (6, 0.1), (2, 1)))
-   print(round(float(evaluate(cheap, {"kwh": 5.0}).value), 3))  # 0.325
-   ```
+A node is plain data. Building one checks nothing. A parameter with a rule states it in `check`, and
+`evaluate` runs that `check` on every node, and checks the fields and the names, once.
 
-3. **Group the requirements and choose how strict each group is.** Things that must never fail, such as safety
-   limits, combine strictly, with `p` near the minimum (-4 or -∞). Costs can be averaged (p = 1). The task itself
-   usually sits in between (p = 0 or -1). No single value of `p` is right for every problem.
-
-4. **Say what matters less with the right tool.** The three tools are not interchangeable. Use priority
-   (`Offset`) when a requirement can wait, so that the others can improve while it is still 0. A power cannot do
-   this, because `0 ** 0.5` is still 0 and still sends a strict "and" to 0. Use importance (`**`) when a value
-   means too much or too little: `quiet ** 2` reads a fan at 0.8 as 0.64. An offset cannot do this, because it
-   moves the floor, so `[quiet]₀.₅` reports a fan at full blast as half satisfied. Leave the slack small. It
-   only keeps the numbers safe, and a large slack quietly turns every 0 into a positive score.
-
-5. **Check that the score ranks cases the way you would.** Write down a few cases you can rank yourself: one that
-   does everything, one that does half, one that does the wrong half, and one that does nothing. Evaluate the
-   formula on each and check that the order matches yours. Then print the trees and check that a value like 0.5
-   means something you could say in words.
-
-   ```python
-   cases = {
-       "does everything": {"temperature": 21, "kwh": 2, "quiet": 1.0},
-       "warm but costly": {"temperature": 21, "kwh": 9, "quiet": 0.9},
-       "cheap but cold": {"temperature": 15, "kwh": 2, "quiet": 1.0},
-       "does nothing": {"temperature": 12, "kwh": 10, "quiet": 0.0},
-   }
-   for name, values in cases.items():
-       print(f"{name:16} {float(evaluate(spec, values).value):.3f}")
-   ```
-
-   ```text
-   does everything  1.000
-   warm but costly  0.531
-   cheap but cold   0.035
-   does nothing     0.000
-   ```
-
-## Adding your own node
-
-A node is a frozen dataclass that subclasses `Formula`. Its fields that hold formulas are its children. It says
-how it prints with `notation`, which gets the text of its children, and what it computes in one of two ways.
-
-A derived node defines `expand`, which returns a formula made of other nodes. Its value and gradient are those of
-that formula, but it prints as itself. A primitive node defines `compute`, which gets the values of its children
-and `ops`, the operators of the current backend: `p_mean`, `dual_p_mean`, `offset` and `piecewise` from
-`math.py`, `ops.stop_gradient`, and `ops.xp`, the array namespace (numpy, torch or jax.numpy). So a primitive node
-runs on every one of those backends, with gradients. The package's own nodes are written the same way. A node's
-children are the fields that hold a formula or a tuple of formulas; a formula held in any other shape is refused.
-A node is plain data: building one checks nothing. A node with rules for its parameters states them in a `check`
-method, and `check(formula)`, which `evaluate` runs, calls it on every node and checks the fields and names once.
+A field listed in `measurements` is a raw quantity rather than a fulfillment, so `evaluate` does not hold it
+to [0, 1]. `rpm` below is one.
 
 ```python
 from dataclasses import dataclass
@@ -248,6 +282,11 @@ what the formula means.
 The power's gradient is its true slope `w·a^(w−1)`, kept finite at 0 for w < 1 by the same slack ε as the mean.
 `Power(a, w, pass_gradient=True)`, printed `a^w↑`, keeps the value but passes a gradient of 1, so the power
 changes what a value means without changing its pull.
+
+`Pull(a, k)`, printed `pull(a; k)`, keeps the value of `a` and multiplies its gradient by k.
+`Surrogate(goal, climb)`, printed `surrogate(goal; climb)`, reports `goal` and passes the gradient of `climb`,
+so a score can stay 0 on an unmet case while an optimizer climbs a formula that gives that case a floor. Both
+are training devices, like `pass_gradient=True`. They are not part of what the formula means.
 
 ## Citation
 
