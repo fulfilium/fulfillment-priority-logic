@@ -9,7 +9,8 @@ We write these objectives as *fulfillments*. 0 means the objective is not met, 1
 0.7 means it is about 70% met. A behavior we would call about 70% of what we wanted should score about 0.7.
 We compose them with ∧, ∨ and ¬.
 
-∧ is a power mean. A lower p cares more about the worst-case value.
+In FPL we define ∧ as the power mean with power p of the fulfillments it combines,
+`((x₁ᵖ + … + xₙᵖ) / n)^(1/p)`, where a lower p cares more about the worst-case value.
 
 | p | Mean |
 | --- | --- |
