@@ -20,7 +20,7 @@ We compose them with ∧, ∨ and ¬.
 | +∞ | maximum |
 
 Imagine power efficiency at 0.3 and speed at 0.9, and you want both. efficiency ∧ speed is 0.3 at the
-minimum, about 0.52 at the geometric mean, and 0.6 at the arithmetic mean, where the two count equally.
+minimum, about 0.52 at the geometric mean, and 0.6 at the arithmetic mean.
 
 An offset creates a lexicographic ordering. `[efficiency]₀.₃` gives efficiency a floor of 0.3, so speed is
 satisfied first. A power changes one fulfillment and leaves 0 and 1 fixed: `efficiency ** 2` takes 0.8 to
