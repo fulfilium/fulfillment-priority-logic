@@ -1,13 +1,15 @@
 # Fulfillment Priority Logic
 
-Fulfillment Priority Logic (FPL) is a logic of objectives. It is similar to boolean logic, but on continuous
-values between 0 and 1. You compose requirements with and, or and not. The result is again a number
-between 0 and 1, read the same way: how far the whole objective is met.
+Fulfillment Priority Logic (FPL) is a logic of objectives, described in the paper
+[*Closing the Intent-to-Behavior Gap via Fulfillment Priority Logic*](https://arxiv.org/abs/2503.05818).
+It is similar to boolean logic, but on continuous values between 0 and 1. It allows us to form continuous
+specifications that, when evaluated, always lead to a value between 0 and 1. We compose requirements with
+and, or and not.
 
-Each requirement is a *fulfillment*. 0 means it is not met, 1 means it is fully met, and 0.7 means it is
-about 70% met. A behavior you would call about 70% of what you wanted should score about 0.7. At p = −∞,
-and is the minimum and or is the maximum, so when every input is 0 or 1 they are boolean and and boolean
-or. Not is 1 minus its input.
+We write these objectives as *fulfillments*. 0 means the objective is not met, 1 means it is fully met, and
+0.7 means it is about 70% met. A behavior we would call about 70% of what we wanted should score about 0.7.
+At p = −∞, and is the minimum and or is the maximum, so when every input is 0 or 1 they are boolean and and
+boolean or. Not is 1 minus its input.
 
 And is a power mean, and p moves it from that minimum toward an average. At p = 0 the mean is geometric,
 and at p = 1 it is the average. A requirement composed with itself is unchanged, at any p: asking for
@@ -28,11 +30,9 @@ to 0. `[efficiency]₀.₃` reads an efficiency of 0 as 0.3. A power adjusts one
 composition. `efficiency ** 2` takes 0.8 to 0.64 and leaves 0 and 1 where they are, so a miss still forces
 a strict and to 0.
 
-This package evaluates these formulas on numpy, and on PyTorch, JAX and Warp. `evaluate` returns the score
-of the formula and of every part of it. The paper
-[*Closing the Intent-to-Behavior Gap via Fulfillment Priority Logic*](https://arxiv.org/abs/2503.05818)
-uses the logic to train controllers. An operator that is not built in is a class, written the same way as
-`And` and `Piecewise`.
+This package evaluates these specifications on numpy, and on PyTorch, JAX and Warp. `evaluate` returns the
+value of the specification and of every part of it. The paper uses the logic to train controllers. An operator
+that is not built in is a class, written the same way as `And` and `Piecewise`.
 
 ## Example
 
