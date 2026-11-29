@@ -3,13 +3,13 @@
 Fulfillment Priority Logic (FPL) is a logic of objectives, described in the paper
 [*Closing the Intent-to-Behavior Gap via Fulfillment Priority Logic*](https://arxiv.org/abs/2503.05818).
 It is similar to boolean logic, but on continuous values between 0 and 1. It allows us to form continuous
-specifications that, when evaluated, always lead to a value between 0 and 1. We compose requirements with
-and, or and not.
+specifications that, when evaluated, always lead to a value between 0 and 1.
 
 We write these objectives as *fulfillments*. 0 means the objective is not met, 1 means it is fully met, and
 0.7 means it is about 70% met. A behavior we would call about 70% of what we wanted should score about 0.7.
+We compose them with ∧, ∨ and ¬.
 
-And is a power mean. A lower p cares more about the worst-case value.
+∧ is a power mean. A lower p cares more about the worst-case value.
 
 | p | Mean |
 | --- | --- |
@@ -19,8 +19,9 @@ And is a power mean. A lower p cares more about the worst-case value.
 | 1 | arithmetic mean |
 | +∞ | maximum |
 
-Imagine power efficiency at 0.3 and speed at 0.9, and you want both. The and is 0.3 at the minimum, about
-0.52 at the geometric mean, and 0.6 at the arithmetic mean. That 0.6 is what an equal-weight sum reports:
+Imagine power efficiency at 0.3 and speed at 0.9, and you want both. efficiency ∧ speed is 0.3 at the
+minimum, about 0.52 at the geometric mean, and 0.6 at the arithmetic mean. That 0.6 is what an equal-weight
+sum reports:
 speed makes up for the wasted power.
 
 An offset creates a lexicographic ordering. `[efficiency]₀.₃` gives efficiency a floor of 0.3, so speed is
