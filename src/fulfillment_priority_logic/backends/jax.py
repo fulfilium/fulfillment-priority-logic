@@ -6,6 +6,14 @@ has the leaves `0.5` (δ), `-1.0` (p) and the slack. The names, the flags and th
 So `jax.tree.leaves(formula)` lists the numbers, and `jax.tree.map` gives the same formula with other numbers.
 A node built by `jax.tree.map` is not checked; `evaluate` checks it.
 
+The numbers may be jax arrays, so a function of them can go through `jax.jit`, `jax.vmap` and `jax.grad`:
+
+    numbers, structure = jax.tree.flatten(formula)
+    score = lambda numbers: evaluate(structure.unflatten(numbers), values).value
+    jax.grad(score)([jnp.asarray(float(n)) for n in numbers])
+
+Return `result.value` from such a function, not the `Result`, which holds the formula and so the traced numbers.
+
 Importing this module registers the kinds of node, and `evaluate` on jax arrays imports it. Import it yourself
 before you use `jax.tree` on a formula that has not been evaluated with jax yet.
 """
@@ -45,9 +53,12 @@ def to_numpy(x: Any) -> np.ndarray:
 
 
 def value_range(x: Any) -> tuple[float, float] | None:
-    if isinstance(x, Tracer):  # inside jit, vmap or grad the values are not known yet
+    if not x.size:
         return None
-    return (float(jnp.min(x)), float(jnp.max(x))) if x.size else None
+    lo, hi = jnp.min(x), jnp.max(x)
+    # Inside jit, vmap or grad the values are not known yet. That holds for an array made outside too: inside
+    # jit every operation is traced, so the smallest value of a known array is itself not known.
+    return None if isinstance(lo, Tracer) else (float(lo), float(hi))
 
 
 def _flatten(r: Result[Any]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:

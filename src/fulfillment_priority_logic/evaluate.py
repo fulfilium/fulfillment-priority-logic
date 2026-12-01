@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import fields
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 
-from . import backends
+from . import backends, math
 from .nodes import (
     Formula,
     Var,
@@ -117,7 +118,9 @@ def evaluate(
         try:
             return node.compute(ops, *args)
         except Exception as e:
-            e.add_note(f"while evaluating {node!r} with the {name} backend")
+            # A node that holds an array as a parameter may not print: its notation reads the parameter's value.
+            shown = repr(node) if all(math.known(getattr(node, f.name)) for f in fields(node)) else type(node).__name__
+            e.add_note(f"while evaluating {shown} with the {name} backend")
             raise
 
     computed = fold_all(primitive, step, {})
