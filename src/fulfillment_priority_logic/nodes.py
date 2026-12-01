@@ -19,12 +19,17 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
+from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from . import math
 
 if TYPE_CHECKING:
     from .ops import Ops
+
+new_kind_hooks: list[Callable[[type[Formula]], None]] = []
+"""Functions that are called with every kind of node defined from now on. The jax backend adds one, to register
+each kind as a pytree."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,8 @@ class Formula:
             raise TypeError(f"{cls.__name__}.measurements names {unknown}, which are not fields of {cls.__name__}")
         if "__repr__" not in cls.__dict__:
             cls.__repr__ = Formula.__repr__
+        for hook in new_kind_hooks:
+            hook(cls)
 
     def __repr__(self) -> str:
         return formula_text(self)
@@ -183,6 +190,36 @@ def rename(root: Formula, names: Mapping[str, str]) -> Formula:
         return _copy(node, changes) if changes else node
 
     return fold(root, step)
+
+
+def formula(fn: FunctionType) -> Formula:
+    """Write a formula as a function of its inputs: `@formula` calls the function once and keeps the tree.
+
+    Each parameter becomes the input of that name (`Var`), and the tree that the function returns is named after
+    the function, unless it has a name already or is a single input. The result is a formula like any other, so
+    a later function can use it as a part.
+
+    >>> @formula
+    ... def comfortable(warm, quiet):
+    ...     return And(warm, Offset(quiet, 0.5), p=-1)
+    >>> comfortable == And(Var("warm"), Offset(Var("quiet"), 0.5), p=-1, name="comfortable")
+    True
+
+    The function runs once, here, on the inputs and not on their values, so an `if` in it cannot read a value.
+    """
+    parameters = inspect.signature(fn).parameters.values()
+    fixed = [p.name for p in parameters if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or p.default is not p.empty]
+    if fixed:
+        raise TypeError(
+            f"@formula {fn.__name__}: every parameter names one input, so {fixed} cannot have a default "
+            "or collect several arguments. Write a number inside the function instead."
+        )
+    positional = [Var(p.name) for p in parameters if p.kind is not p.KEYWORD_ONLY]
+    keywords = {p.name: Var(p.name) for p in parameters if p.kind is p.KEYWORD_ONLY}
+    tree = fn(*positional, **keywords)
+    if not isinstance(tree, Formula):
+        raise TypeError(f"@formula {fn.__name__} must return a formula, got {type(tree).__name__}: {tree!r}")
+    return tree if isinstance(tree, Var) or tree.name is not None else tree.named(fn.__name__)
 
 
 def formula_text(root: Formula) -> str:

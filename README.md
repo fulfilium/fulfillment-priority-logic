@@ -122,6 +122,30 @@ does nothing     0.000
 Everything met is 1. Warm but costly is 0.531. Cheap but cold is 0.035, because only the later objective
 was met. The tree shows which part produced the score.
 
+### A formula as a function
+
+A formula is a function of its inputs, and you can write it as one. `@formula` calls the function once, with an
+input for each parameter, and keeps the tree that it returns, named after the function:
+
+```python
+from fulfillment_priority_logic import formula
+
+
+@formula
+def comfortable(warm, quiet):
+    return And(warm, Offset(quiet, 0.5), p=-1)
+
+
+print(comfortable == And(Var("warm"), Offset(Var("quiet"), 0.5), p=-1, name="comfortable"))
+```
+
+```text
+True
+```
+
+The result is a formula like any other, so another function can use `comfortable` as a part. The function runs on
+the inputs and not on their values, so an `if` in it cannot read a value.
+
 ## Operators
 
 | Construct | Written | Printed | What it does |
