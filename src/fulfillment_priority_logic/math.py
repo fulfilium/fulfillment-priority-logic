@@ -12,6 +12,7 @@ standard library, and not the standard `math` module, so you can copy it into an
 from __future__ import annotations
 
 import contextlib
+import functools
 import itertools
 import operator
 import sys
@@ -33,7 +34,19 @@ type Axis = int | Sequence[int] | None
 """The axis or axes to reduce, counted from the end when negative. None reduces every axis."""
 
 
-def p_mean(x: Any, p: float, slack: float = DEFAULT_SLACK, axis: Axis = None) -> Any:
+def known(number: object) -> bool:
+    """Whether a parameter is a plain number, or a tuple of them, and not a torch or jax array.
+
+    A parameter such as p or δ may be an array of torch or jax, so that a program can differentiate with respect to
+    it or compute many values of it at once. Inside `jax.jit`, `jax.vmap` or `jax.grad` the value of such an array
+    is not known, so the functions here check a parameter only when it is a plain number.
+    """
+    if isinstance(number, tuple | list):
+        return all(map(known, number))
+    return library(number) == "numpy"
+
+
+def p_mean(x: Any, p: Any, slack: Any = DEFAULT_SLACK, axis: Axis = None) -> Any:
     """The power mean `((x₁ᵖ + … + xₙᵖ) / n)^(1/p)` of one array `x` along `axis`: the "and" of FPL.
 
     p = -inf gives the minimum, 0 the geometric mean, 1 the average and inf the maximum. The values of `x` must be
@@ -55,10 +68,15 @@ def p_mean(x: Any, p: float, slack: float = DEFAULT_SLACK, axis: Axis = None) ->
        there is no threshold where the method switches.
     4. The final clip. Rounding can leave the result a hair outside [min x, max x]. The result is clipped back, but
        the gradient passes as if there were no clip, because the clip only removes rounding error.
+
+    `p` may also be a torch or jax array with one value, for a gradient with respect to p or for many values of p
+    under `jax.vmap`. The mean is then computed by the same steps, with `where` in place of the branches on p. It
+    differs from the above in two corners: at p = 0 exactly the gradient with respect to p is 0, and with ε = 0
+    and p = 0 an input of 0 gets the gradient 0.
     """
-    if p != p:
+    if known(p) and p != p:
         raise ValueError("p must be a number or ±inf, got nan")
-    if not 0.0 <= slack < INF:
+    if known(slack) and not 0.0 <= slack < INF:
         raise ValueError(f"the slack ε must be a finite number >= 0, got {slack}")
     lib = library(x)
     x = _asarray(lib, x)
@@ -72,7 +90,9 @@ def p_mean(x: Any, p: float, slack: float = DEFAULT_SLACK, axis: Axis = None) ->
     # With ε = 0, an input of exactly 0 takes log(0) on purpose. The result is still right, so numpy stays quiet.
     with np.errstate(all="ignore") if lib == "numpy" else contextlib.nullcontext():
         lo, hi = _reduce(lib, "amin", x, axes), _reduce(lib, "amax", x, axes)
-        if p == -INF:
+        if not known(p):
+            y = _p_mean_of_array_p(lib, x, p, slack, axes, lo, hi)
+        elif p == -INF:
             y = lo
         elif p == INF:
             y = hi
@@ -117,7 +137,40 @@ def p_mean(x: Any, p: float, slack: float = DEFAULT_SLACK, axis: Axis = None) ->
     return xp.squeeze(y, dim=axes) if lib == "torch" else xp.squeeze(y, axis=axes)
 
 
-def power(x: Any, w: float, slack: float = DEFAULT_SLACK, *, pass_gradient: bool = False) -> Any:
+def _p_mean_of_array_p(lib: Library, x: Any, p: Any, slack: Any, axes: tuple[int, ...], lo: Any, hi: Any) -> Any:
+    """The steps of `p_mean` for a p that is an array with one value. Every branch on p is a `where`, and each
+    branch is computed on inputs that keep it finite, so that the branch not taken adds no NaN to a gradient."""
+    xp = _namespace(lib)
+    sg = functools.partial(_stop_gradient, lib)
+    shifted = x + slack
+    general = xp.isfinite(p) & (p != 0)
+    q = xp.where(general, p, 1.0)  # stands in for p where the general formula is not the result
+    negative = q < 0
+    s = sg(xp.where(negative, lo, hi) + slack)
+    positive = s > 0
+    safe = xp.where(positive, s, 1.0)
+    r = xp.where(positive, shifted / safe, 1.0)
+    e = r**q
+    term = sg(xp.expm1(q * xp.log(r))) + (e - sg(e))
+    t = _reduce(lib, "mean", term, axes)
+    n = int(np.prod([tuple(x.shape)[a] for a in axes]))
+    ones = xp.ones_like(shifted)
+    zero = xp.where(shifted == 0, ones, 0.0 * ones)
+    count = n * _reduce(lib, "mean", zero, axes)
+    zero = xp.where(negative & ((count < 0.5) | (count > 1.5)), 0.0 * ones, zero)
+    lift = zero * (shifted - sg(shifted))
+    slope = xp.exp(xp.clip((1.0 - 1.0 / q) * float(np.log(n)), None, 69.0))
+    m = xp.where(positive, safe * xp.exp(xp.log1p(t) / q), slope * _reduce(lib, "mean", lift, axes))
+    some = lo + slack > 0
+    geometric = xp.exp(_reduce(lib, "mean", xp.log(xp.where(some, shifted, 1.0)), axes))
+    m = xp.where(p == 0, xp.where(some, geometric, 0.0), m)
+    y = m - slack
+    held = sg(y)
+    y = xp.clip(held, sg(lo), sg(hi)) + (y - held)
+    return xp.where(p == -INF, lo, xp.where(p == INF, hi, y))
+
+
+def power(x: Any, w: Any, slack: float = DEFAULT_SLACK, *, pass_gradient: bool = False) -> Any:
     """Importance `x ** w`, for w > 0: 0 stays 0 and 1 stays 1.
 
     The value is exactly `x ** w`. Its gradient is the slope of `(x + ε) ** w`, which is the true slope
@@ -129,7 +182,7 @@ def power(x: Any, w: float, slack: float = DEFAULT_SLACK, *, pass_gradient: bool
     >>> round(float(power(0.5, 2)), 3)
     0.25
     """
-    if not 0.0 < w < INF:
+    if known(w) and not 0.0 < w < INF:
         raise ValueError(f"the power w must be a finite number > 0, got {w}")
     lib = library(x)
     x = _asarray(lib, x)
@@ -139,7 +192,7 @@ def power(x: Any, w: float, slack: float = DEFAULT_SLACK, *, pass_gradient: bool
     return _stop_gradient(lib, y) + (g - _stop_gradient(lib, g))
 
 
-def dual_p_mean(x: Any, p: float, slack: float = DEFAULT_SLACK, axis: Axis = None) -> Any:
+def dual_p_mean(x: Any, p: Any, slack: Any = DEFAULT_SLACK, axis: Axis = None) -> Any:
     """The "or" of FPL, `1 − p_mean(1 − x)` by De Morgan's law. It is high when any input is high.
 
     >>> round(float(dual_p_mean([0.95, 0.1], p=0)), 3)
@@ -148,18 +201,18 @@ def dual_p_mean(x: Any, p: float, slack: float = DEFAULT_SLACK, axis: Axis = Non
     return 1.0 - p_mean(1.0 - _asarray(library(x), x), p, slack, axis)
 
 
-def offset(x: Any, delta: float, *, pass_gradient: bool = False) -> Any:
+def offset(x: Any, delta: Any, *, pass_gradient: bool = False) -> Any:
     """The priority offset `x·(1 − |δ|) + max(δ, 0)`, for δ in [−1, 1].
 
     With δ > 0 it squeezes `x` into [δ, 1], and with δ < 0 into [0, 1 − |δ|]. Its gradient is 1 − |δ|. With
     `pass_gradient=True` the value is the same but the gradient is 1, so the offset moves the value without
     weakening its pull. That is a training device, not part of what the offset means.
     """
-    if not -1.0 <= delta <= 1.0:
+    if known(delta) and not -1.0 <= delta <= 1.0:
         raise ValueError(f"the offset δ must be in [-1, 1], got {delta}")
     lib = library(x)
     x = _asarray(lib, x)
-    y = x * (1.0 - abs(delta)) + max(delta, 0.0)
+    y = x * (1.0 - abs(delta)) + (max(delta, 0.0) if known(delta) else delta * (delta > 0))
     if not pass_gradient:
         return y
     # The forward value is exactly y, because `x - stop_gradient(x)` is exactly 0. The gradient with respect to x
@@ -197,6 +250,8 @@ def check_levels(levels: Sequence[float], stages: int) -> None:
     """Refuse ladder levels that are not one a stage, strictly rising from above 0, and ending at 1."""
     if len(levels) != stages or not levels:
         raise ValueError(f"a ladder needs one level a stage, got {len(levels)} levels for {stages} stages")
+    if not known(levels):
+        return
     if not all(b > a for a, b in zip((0.0, *levels[:-1]), levels, strict=True)) or levels[-1] != 1.0:
         raise ValueError(f"ladder levels must rise strictly from above 0 and end at 1, got {list(levels)}")
 
@@ -255,6 +310,8 @@ def check_landmarks(points: Sequence[tuple[float, float]]) -> None:
     """Refuse landmarks that `piecewise` cannot use: none at all, a value that is not finite, or x not increasing."""
     if not points:
         raise ValueError("piecewise needs at least one landmark")
+    if not known(tuple(map(tuple, points))):
+        return
     if not all(abs(v) < INF for point in points for v in point):
         raise ValueError(f"landmarks must be finite, got {list(points)}")
     if any(x1 <= x0 for (x0, _), (x1, _) in itertools.pairwise(points)):

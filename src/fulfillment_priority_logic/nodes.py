@@ -97,11 +97,18 @@ class Formula:
             raise TypeError(f"{cls.__name__}.measurements names {unknown}, which are not fields of {cls.__name__}")
         if "__repr__" not in cls.__dict__:
             cls.__repr__ = Formula.__repr__
+        if "__hash__" not in cls.__dict__:
+            cls.__hash__ = Formula.__hash__
         for hook in new_kind_hooks:
             hook(cls)
 
     def __repr__(self) -> str:
         return formula_text(self)
+
+    def __hash__(self) -> int:
+        """The hash of the kind and the fields. A parameter that cannot be hashed, such as a jax array inside
+        `jax.grad`, counts as itself, so a formula that holds one can still be folded."""
+        return hash((type(self), *(_hashable(getattr(self, f.name)) for f in fields(self))))
 
     def __bool__(self) -> bool:
         raise TypeError("a formula has no truth value; combine formulas with & | ~ instead of and/or/not")
@@ -229,7 +236,10 @@ def formula_text(root: Formula) -> str:
 
 
 def check(root: Formula) -> None:
-    """Check every node of a formula in one pass: its own invariants, its child fields, and valid unique names."""
+    """Check every node of a formula in one pass: its own invariants, its child fields, and valid unique names.
+
+    A node that holds a torch or jax array as a parameter skips its own invariants, because the value of the array
+    may not be known yet (`math.known`)."""
     seen: set[int] = set()
     named: dict[str, Formula] = {}
     stack = [root]
@@ -238,7 +248,8 @@ def check(root: Formula) -> None:
         if id(node) in seen:
             continue
         seen.add(id(node))
-        node.check()
+        if all(math.known(getattr(node, f.name)) for f in fields(node)):
+            node.check()
         _check_fields(node)
         if node.name is not None:
             check_name(node.name)
@@ -541,8 +552,9 @@ class Piecewise(Formula):
 
     @property
     def landmarks(self) -> tuple[tuple[float, float], ...]:
-        """The landmarks sorted by measurement, as everything that reads them needs them."""
-        return tuple(sorted(self.points))
+        """The landmarks sorted by measurement, as everything that reads them needs them. Landmarks held as torch
+        or jax arrays cannot be sorted when their values are not known, so they must be written in order."""
+        return tuple(sorted(self.points)) if math.known(self.points) else self.points
 
     def check(self) -> None:
         check_operands(self, self.operand)
@@ -593,6 +605,16 @@ def _holds_formula(value: object) -> bool:
     if isinstance(value, Mapping):
         return any(map(_holds_formula, value.keys())) or any(map(_holds_formula, value.values()))
     return isinstance(value, tuple | list | set | frozenset) and any(map(_holds_formula, value))
+
+
+def _hashable(value: object) -> object:
+    if isinstance(value, tuple):
+        return tuple(map(_hashable, value))
+    try:
+        hash(value)
+    except TypeError:
+        return id(value)
+    return value
 
 
 def _copy[F: Formula](node: F, changes: Mapping[str, Any]) -> F:
