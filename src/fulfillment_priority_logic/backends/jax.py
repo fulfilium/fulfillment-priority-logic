@@ -1,7 +1,18 @@
-"""The jax backend. It also makes `Result` a pytree, so that a jitted function can return one."""
+"""The jax backend. It also makes `Result` a pytree, so that a jitted function can return one, and every kind of
+node a pytree whose leaves are its numbers.
+
+The leaves of a formula are the numbers in its nodes, in the order of the fields: `And(a, Offset(b, 0.5), p=-1)`
+has the leaves `0.5` (δ), `-1.0` (p) and the slack. The names, the flags and the kinds of node are the structure.
+So `jax.tree.leaves(formula)` lists the numbers, and `jax.tree.map` gives the same formula with other numbers.
+A node built by `jax.tree.map` is not checked; `evaluate` checks it.
+
+Importing this module registers the kinds of node, and `evaluate` on jax arrays imports it. Import it yourself
+before you use `jax.tree` on a formula that has not been evaluated with jax yet.
+"""
 
 import functools
 from collections.abc import Mapping, Sequence
+from dataclasses import fields
 from typing import Any
 
 import jax
@@ -10,6 +21,7 @@ import numpy as np
 from jax.core import Tracer
 
 from ..evaluate import Result
+from ..nodes import Formula, new_kind_hooks
 from ..ops import ArrayOps
 
 
@@ -49,3 +61,37 @@ def _unflatten(aux: tuple[Any, ...], children: tuple[Any, ...]) -> Result[Any]:
 
 
 jax.tree_util.register_pytree_node(Result, _flatten, _unflatten)
+
+
+def _numbers(value: object) -> bool:
+    """Whether a field's value is part of the pytree: a formula, a number, or tuples of them."""
+    if isinstance(value, tuple):
+        return all(map(_numbers, value))
+    return isinstance(value, Formula | int | float) and not isinstance(value, bool)
+
+
+def _register(kind: type[Formula]) -> None:
+    """Make `kind` a pytree. Its children are the fields that hold formulas or numbers, and the rest is structure."""
+
+    def flatten(node: Formula) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        values = {f.name: getattr(node, f.name) for f in fields(node)}
+        moving = tuple(n for n, v in values.items() if _numbers(v))
+        return tuple(values[n] for n in moving), (moving, tuple((n, v) for n, v in values.items() if n not in moving))
+
+    def unflatten(aux: tuple[Any, ...], children: tuple[Any, ...]) -> Formula:
+        moving, fixed = aux
+        node = object.__new__(kind)
+        for name, value in (*zip(moving, children, strict=True), *fixed):
+            object.__setattr__(node, name, value)
+        return node
+
+    jax.tree_util.register_pytree_node(kind, flatten, unflatten)
+
+
+def _kinds(kind: type[Formula]) -> list[type[Formula]]:
+    return [kind, *(k for sub in kind.__subclasses__() for k in _kinds(sub))]
+
+
+for _kind in dict.fromkeys(_kinds(Formula)):
+    _register(_kind)
+new_kind_hooks.append(_register)
